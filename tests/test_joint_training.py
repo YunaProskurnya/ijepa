@@ -24,11 +24,12 @@ class TestJointTraining(unittest.TestCase):
         self.context = torch.tensor([[0, 1], [1, 2]])
         self.targets = [torch.tensor([[2, 3], [0, 3]])]
 
-    def step(self, regularizer="none", weight=0.02):
+    def step(self, regularizer="none", weight=0.02, prediction_weight=1.0):
         return train_step(
             self.encoder, self.predictor, None, self.optimizer,
             self.images, self.context, self.targets, None,
             mode="joint", regularizer=regularizer, regularizer_weight=weight,
+            prediction_weight=prediction_weight,
         )
 
     def test_prediction_trains_both_calls_to_the_same_encoder(self):
@@ -80,6 +81,34 @@ class TestJointTraining(unittest.TestCase):
                 self.assertTrue(all(math.isfinite(value) for value in metrics.values()))
                 self.assertGreater(metrics["regularization_loss"], 0)
                 self.assertGreater(metrics["grad_norm"], 0)
+
+    def test_sigreg_only_updates_encoder_without_prediction(self):
+        before_encoder = self.encoder.patch_embed.proj.weight.detach().clone()
+        before_predictor = {name: value.clone() for name, value in self.predictor.state_dict().items()}
+        with patch.object(self.encoder, "forward", wraps=self.encoder.forward) as encoder_forward, patch.object(
+            self.predictor, "forward", side_effect=AssertionError("predictor must be skipped"),
+        ), patch("src.train_step.prediction_loss", side_effect=AssertionError("prediction loss must be skipped")):
+            metrics = self.step(regularizer="sigreg", prediction_weight=0)
+
+        encoder_forward.assert_called_once_with(self.images)
+        self.assertEqual(metrics["prediction_loss"], 0)
+        self.assertGreater(metrics["regularization_loss"], 0)
+        self.assertAlmostEqual(metrics["loss"], 0.02 * metrics["regularization_loss"], places=6)
+        self.assertGreater(metrics["grad_norm"], 0)
+        self.assertFalse(torch.equal(before_encoder, self.encoder.patch_embed.proj.weight))
+        for name, value in self.predictor.state_dict().items():
+            torch.testing.assert_close(value, before_predictor[name], rtol=0, atol=0)
+        self.assertTrue(all(parameter.grad is None for parameter in self.predictor.parameters()))
+
+    def test_prediction_weight_rejects_invalid_or_empty_objectives(self):
+        for value in (-1, float("nan"), float("inf")):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "prediction_weight"):
+                self.step(regularizer="sigreg", prediction_weight=value)
+        for regularizer, weight in (("none", 0.02), ("sigreg", 0)):
+            with self.subTest(regularizer=regularizer, weight=weight), self.assertRaisesRegex(
+                ValueError, "zero prediction_weight",
+            ):
+                self.step(regularizer=regularizer, weight=weight, prediction_weight=0)
 
     def test_joint_rejects_a_second_encoder(self):
         with self.assertRaisesRegex(ValueError, "without a separate target encoder"):

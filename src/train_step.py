@@ -10,7 +10,7 @@ from .regularizers.apply_regularization import apply_regularization
 def train_step(encoder, predictor, target_encoder, optimizer,
                images, context_indices, target_indices, momentum, *,
                precision="fp32", accumulation_steps=1, update=True, zero_grad=True,
-               mode="ema", regularizer="none", regularizer_weight=0.02):
+               mode="ema", regularizer="none", regularizer_weight=0.02, prediction_weight=1.0):
     """Backpropagate one microbatch; update optimizer and EMA on the last one.
 
     For K equally sized microbatches, pass accumulation_steps=K throughout,
@@ -27,6 +27,10 @@ def train_step(encoder, predictor, target_encoder, optimizer,
         raise ValueError("regularizer must be none, sigreg or visreg")
     if not math.isfinite(regularizer_weight) or regularizer_weight < 0:
         raise ValueError("regularizer_weight must be finite and nonnegative")
+    if not math.isfinite(prediction_weight) or prediction_weight < 0:
+        raise ValueError("prediction_weight must be finite and nonnegative")
+    if prediction_weight == 0 and (mode != "joint" or regularizer == "none" or regularizer_weight == 0):
+        raise ValueError("zero prediction_weight requires joint mode and a positive regularizer weight")
     if mode == "ema" and (target_encoder is None or regularizer != "none"):
         raise ValueError("ema requires a target encoder and no regularizer")
     if mode == "joint" and target_encoder is not None:
@@ -35,15 +39,19 @@ def train_step(encoder, predictor, target_encoder, optimizer,
         optimizer.zero_grad(set_to_none=True)
 
     with torch.autocast(images.device.type, dtype=torch.bfloat16, enabled=precision == "bf16"):
-        targets, features = prepare_targets(
-            encoder if mode == "joint" else target_encoder, images, target_indices,
-            joint=mode == "joint", return_features=True,
-        )
-        context = encoder(images, context_indices)
-        predictions = predictor(context, context_indices, target_indices)
-        prediction = prediction_loss(predictions, targets)
+        if prediction_weight:
+            targets, features = prepare_targets(
+                encoder if mode == "joint" else target_encoder, images, target_indices,
+                joint=mode == "joint", return_features=True,
+            )
+            context = encoder(images, context_indices)
+            predictions = predictor(context, context_indices, target_indices)
+            prediction = prediction_loss(predictions, targets)
+        else:
+            features = encoder(images)
+            prediction = features.new_zeros(())
         regularization = apply_regularization(features, regularizer)
-        loss = prediction + regularizer_weight * regularization
+        loss = prediction_weight * prediction + regularizer_weight * regularization
     if not torch.isfinite(loss).item():
         raise RuntimeError("Non-finite loss")
 

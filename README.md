@@ -132,6 +132,11 @@ loss: у авторов `(1−λ)·prediction + λ·regularization`, у нас
 Конфиг SIGReg для Kaggle: [kaggle_sigreg_400ep.json](configs/kaggle_sigreg_400ep.json),
 вес `0.02`, результаты — `/kaggle/working/runs/sigreg`.
 
+Для обучения только с SIGReg используйте [kaggle_sigreg_only_200ep.json](configs/kaggle_sigreg_only_200ep.json):
+200 эпох, `prediction_weight: 0.0`, итоговый loss — `0.02 * SIGReg`.
+Проход через predictor и вычисление prediction loss пропускаются; остальные настройки сохранены.
+Параметр CLI — `--prediction-weight`, по умолчанию `1.0`.
+
 По умолчанию используется collator команды: `--collator custom`, реализация
 в `src/datasets/imagenet100.py`. Авторский вариант включается через
 `--collator reference`. Оба возвращают одинаковый формат батча, поэтому encoder,

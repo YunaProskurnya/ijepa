@@ -79,6 +79,49 @@ assert all(torch.isfinite(tensor.grad).all() for tensor in (q, k, v))
             self.assertEqual(checkpoint["next_epoch"], 2)
             self.assertEqual(checkpoint["next_batch"], 0)
 
+    def test_sigreg_only_kaggle_config_and_resume(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            images = root / "images" / "unlabelled"
+            images.mkdir(parents=True)
+            for index in range(2):
+                shutil.copyfile(ROOT / "example/lenna.png", images / f"{index}.png")
+            output = root / "run"
+            config_path = ROOT / "configs/kaggle_sigreg_only_200ep.json"
+            config = json.loads(config_path.read_text())
+            previous = json.loads((ROOT / "configs/kaggle_sigreg_400ep.json").read_text())
+            self.assertEqual(config, {**previous, "epochs": 200, "prediction_weight": 0.0,
+                                      "output": "/kaggle/working/runs/sigreg_only_200"})
+            arguments = ["--config", config_path, "--data", images.parent,
+                         "--representation-data", images.parent, "--model", "tiny", "--device", "cpu",
+                         "--batch-size", "2", "--num-workers", "0", "--epochs", "2",
+                         "--warmup-epochs", "0", "--output", output]
+            self.launch(*arguments, "--max-steps", "1")
+            checkpoint_path = output / "checkpoint.pt"
+            first = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
+            self.launch(*arguments, "--max-steps", "2", "--resume", checkpoint_path)
+            checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
+            self.assertEqual(checkpoint["step"], 2)
+            self.assertEqual(checkpoint["config"]["prediction_weight"], 0)
+            self.assertEqual(checkpoint["config"]["objective"]["loss"], "regularization_only")
+            self.assertNotIn("target_encoder", checkpoint)
+            self.assertTrue((output / "representation_analysis/representations.csv").is_file())
+            self.assertFalse(torch.equal(first["encoder"]["patch_embed.proj.weight"],
+                                         checkpoint["encoder"]["patch_embed.proj.weight"]))
+            for name, value in first["predictor"].items():
+                torch.testing.assert_close(value, checkpoint["predictor"][name], rtol=0, atol=0)
+            with (output / "metrics.csv").open(newline="") as stream:
+                rows = list(csv.DictReader(stream))
+            self.assertEqual(len(rows), 2)
+            for row in rows:
+                self.assertEqual(float(row["prediction_loss"]), 0)
+                self.assertGreater(float(row["regularization_loss"]), 0)
+                self.assertAlmostEqual(float(row["loss"]), 0.02 * float(row["regularization_loss"]), places=6)
+            result = self.launch(*arguments, "--max-steps", "3", "--resume", checkpoint_path,
+                                 "--prediction-weight", "1", success=False)
+            self.assertIn("prediction_weight", result.stderr)
+            self.assertEqual(torch.load(checkpoint_path, weights_only=True)["step"], 2)
+
     def test_accumulation_resume_matches_uninterrupted_cpu_run(self):
         for collator in ("reference", "custom"):
             with self.subTest(collator=collator):
