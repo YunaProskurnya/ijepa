@@ -24,6 +24,9 @@ from src.models.encoder import VisionTransformer
 from src.models.predictor import VisionTransformerPredictor
 from src.models.target_encoder import create_target_encoder
 from src.config import parse_config_args
+from src.cifar10_pilot import CIFAR10Pilot, preceding_donor_indices
+from src.image_choice import select_image_candidates, validate_image_choice
+from src.losses import CONDITIONAL_LOSSES
 from src.optimizer import create_optimizer
 from src.reference.multiblock import MaskCollator as ReferenceMaskCollator
 from src.datasets.imagenet100 import MaskCollator as CustomMaskCollator, make_data_loader
@@ -53,9 +56,11 @@ def parse_args(argv=None):
     parser.add_argument("--config", type=Path, help="JSON experiment settings; CLI options take precedence")
     parser.add_argument("--data", type=Path)
     parser.add_argument("--smoke-test", action=argparse.BooleanOptionalAction, default=False)
-    parser.add_argument("--dataset", choices=("imagefolder", "cifar10"), default="imagefolder")
+    parser.add_argument("--dataset", choices=("imagefolder", "cifar10", "cifar10-pilot"), default="imagefolder")
     parser.add_argument("--output", type=Path, default=ROOT / "runs" / "first-run")
     parser.add_argument("--collator", choices=("custom", "reference"), default="custom")
+    parser.add_argument("--shared-masks", action=argparse.BooleanOptionalAction, default=False)
+    parser.add_argument("--position-batch-norm", action=argparse.BooleanOptionalAction, default=False)
     parser.add_argument("--model", choices=("tiny", "vit_base", "vit_large"), default="tiny")
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--epochs", type=int, default=1)
@@ -86,15 +91,52 @@ def parse_args(argv=None):
     parser.add_argument("--mode", choices=("ema", "joint"), default="ema")
     parser.add_argument("--regularizer", choices=("none", "sigreg", "visreg"))
     parser.add_argument("--regularizer-weight", type=float, default=0.02)
+    parser.add_argument("--predictor-noise", choices=("none", "output", "input"), default="none")
+    parser.add_argument("--noise-std", type=float, default=0.0)
+    parser.add_argument("--loss", choices=("smooth_l1", "squared_l2", *CONDITIONAL_LOSSES), default="smooth_l1")
+    parser.add_argument("--overlap-sigma", type=float)
+    parser.add_argument("--image-choice-weight", type=float, default=0.0)
+    parser.add_argument("--image-choice-temperature", type=float, default=0.1)
+    parser.add_argument("--image-choice-noise-std", type=float, default=0.0)
+    parser.add_argument("--image-choice-pool", type=int, default=0)
+    parser.add_argument("--image-choice-negatives", choices=("uniform", "rgb"), default="uniform")
     args = parse_config_args(parser, argv)
+    if args.shared_masks and args.collator != "custom":
+        parser.error("--shared-masks requires the custom collator")
+    if args.position_batch_norm and (not args.shared_masks or args.batch_size < 2):
+        parser.error("--position-batch-norm requires --shared-masks and batch-size >= 2")
+    if args.position_batch_norm and (args.image_choice_weight or args.loss in CONDITIONAL_LOSSES):
+        parser.error("--position-batch-norm is supported for the regression objective")
+    try:
+        validate_image_choice(args.image_choice_weight, args.image_choice_temperature,
+                              args.image_choice_noise_std, args.batch_size)
+    except ValueError as error:
+        parser.error(str(error))
     if (args.fused_adamw or args.cudnn_benchmark) and torch.device(args.device).type != "cuda":
         parser.error("fused-adamw and cudnn-benchmark require a CUDA device")
     if args.regularizer is None:
         args.regularizer = "sigreg" if args.mode == "joint" else "none"
+    if (args.loss == "conditional_overlap") != (args.overlap_sigma is not None):
+        parser.error("--overlap-sigma applies to and is required by conditional_overlap")
+    if args.overlap_sigma is not None and not 0 < args.overlap_sigma < float("inf"):
+        parser.error("--overlap-sigma must be finite and positive")
+    if args.loss in CONDITIONAL_LOSSES and (args.mode != "joint" or args.regularizer != "none" or
+            args.image_choice_weight or args.predictor_noise != "none" or args.batch_size < 2):
+        parser.error("conditional objectives need joint mode, at least two images, no choice, regularizer or injected noise")
     if (args.data is not None) == args.smoke_test:
         parser.error("choose exactly one of --data or --smoke-test (in JSON or on the command line)")
+    if args.dataset == "cifar10-pilot" and (args.smoke_test or args.representation_data is not None):
+        parser.error("cifar10-pilot needs native CIFAR-10 data and has its own fixed validation split")
+    if not math.isfinite(args.noise_std) or args.noise_std < 0 or (args.noise_std and args.predictor_noise == "none"):
+        parser.error("noise-std must be finite and nonnegative; a positive value requires input or output noise")
     if args.epochs <= 0 or args.batch_size <= 0 or args.num_workers < 0:
         parser.error("epochs/batch-size must be positive; num-workers must be nonnegative")
+    if args.image_choice_pool:
+        if (not args.image_choice_weight or args.dataset != "cifar10-pilot" or
+                args.image_choice_pool <= args.batch_size or args.image_choice_pool % args.batch_size):
+            parser.error("image-choice-pool requires CIFAR-10 pilot, active choice and multiple full batches")
+    elif args.image_choice_negatives != "uniform":
+        parser.error("RGB negative selection requires an image choice pool")
     if args.max_steps is not None and args.max_steps <= 0:
         parser.error("max-steps must be positive")
     if args.accumulation_steps <= 0 or args.checkpoint_every <= 0 or args.benchmark_warmup < 0:
@@ -156,14 +198,17 @@ def main():
         transforms.ToTensor(),
         transforms.Normalize(**IMAGENET_NORMALIZE),
     ])
-    if args.smoke_test:
+    pilot = CIFAR10Pilot(args.data) if args.dataset == "cifar10-pilot" else None
+    if pilot is not None:
+        dataset = pilot.train
+    elif args.smoke_test:
         dataset = datasets.FakeData(size=8, image_size=(3, 256, 256), transform=transform)
     elif args.dataset == "cifar10":
         dataset = datasets.CIFAR10(str(args.data), train=True, transform=transform, download=False)
     else:
         dataset = datasets.ImageFolder(str(args.data), transform=transform)
 
-    selected_classes = None
+    selected_classes = pilot.classes if pilot is not None else None
     if isinstance(dataset, datasets.ImageFolder):
         selected_classes = dataset.classes
         if args.class_subset_count is not None:
@@ -181,9 +226,10 @@ def main():
             dataset.class_to_idx = {name: index for index, name in enumerate(selected_classes)}
 
     mask_options = dict(
-        input_size=224, patch_size=16, enc_mask_scale=(0.85, 1.0),
+        input_size=pilot.image_size if pilot else 224, patch_size=pilot.patch_size if pilot else 16,
+        enc_mask_scale=(0.85, 1.0),
         pred_mask_scale=(0.15, 0.2), aspect_ratio=(0.75, 1.5),
-        nenc=1, npred=4, min_keep=10, allow_overlap=False,
+        nenc=1, npred=4, min_keep=pilot.min_keep if pilot else 10, allow_overlap=False,
     )
     if args.collator == "reference":
         collator = ReferenceMaskCollator(**mask_options)
@@ -192,8 +238,10 @@ def main():
             parser.error("custom collator supports one context and allow_overlap=False")
         custom_options = {key: value for key, value in mask_options.items()
                           if key not in ("nenc", "npred", "allow_overlap")}
-        collator = CustomMaskCollator(**custom_options, M=mask_options["npred"])
+        collator = CustomMaskCollator(**custom_options, M=mask_options["npred"], shared=args.shared_masks)
     batches_per_epoch = len(dataset) // args.batch_size
+    if args.image_choice_pool > batches_per_epoch * args.batch_size:
+        parser.error("image-choice-pool exceeds the unique images in complete training batches")
     if batches_per_epoch == 0:
         parser.error("dataset must contain at least batch-size images")
     updates_per_epoch = math.ceil(batches_per_epoch / args.accumulation_steps)
@@ -204,7 +252,8 @@ def main():
         "vit_large": (1024, 24, 16, 384, 12),
     }[args.model]
     transformer_options = dict(mlp_ratio=4.0, qkv_bias=True, drop=0.0, attn_drop=0.0)
-    model_options = dict(image_size=224, patch_size=16, in_channels=3, embed_dim=embed_dim,
+    model_options = dict(image_size=mask_options["input_size"], patch_size=mask_options["patch_size"],
+                         in_channels=3, embed_dim=embed_dim,
                          depth=depth, num_heads=num_heads, **transformer_options)
     encoder = VisionTransformer(**model_options).to(device)
     predictor_options = dict(num_patches=encoder.num_patches, embed_dim=embed_dim,
@@ -214,6 +263,7 @@ def main():
     target_encoder = create_target_encoder(encoder) if args.mode == "ema" else None
     optimizer = create_optimizer(encoder, predictor, lr=args.lr, weight_decay=args.weight_decay,
                                  fused=True if args.fused_adamw else None)
+    noise_generator = torch.Generator(device=device) if args.noise_std or args.image_choice_noise_std else None
     encoder.train()
     predictor.train()
     if target_encoder is not None:
@@ -254,7 +304,7 @@ def main():
         ),
         optimizer=dict(name="AdamW", defaults=optimizer.defaults,
                        no_decay="parameter name contains 'bias' or parameter.ndim == 1"),
-        objective=dict(loss="smooth_l1", beta=1.0, reduction="mean per block, then mean across blocks",
+        objective=dict(loss=args.loss,
                        target_normalization="layer_norm over features", target_norm_eps=1e-5,
                        target_update="EMA after optimizer.step" if args.mode == "ema" else "joint shared encoder",
                        gradient_clipping=None),
@@ -271,6 +321,40 @@ def main():
         versions=dict(python=sys.version.split()[0], torchvision=str(torchvision.__version__),
                       numpy=np.__version__, pillow=PIL.__version__),
     )
+    if args.shared_masks:
+        config["objective"]["mask_sampling"] = "one context and all four target blocks shared across images"
+    if args.position_batch_norm:
+        config["objective"]["position_batch_norm"] = dict(
+            axis="images at each patch position and coordinate", branches=["context", "target"],
+            affine=False, eps=1e-5, context_noise_order="after standardization",
+        )
+    if args.loss == "squared_l2":
+        config["objective"]["reduction"] = "sum squared errors over coordinates and patches, mean over images and blocks"
+    elif args.loss in CONDITIONAL_LOSSES:
+        config["objective"].update(
+            masks="first context and first target block shared across the microbatch",
+            token_norm="target and prediction rescaled to unit RMS per token",
+            reduction="sum squared error over coordinates, mean over images and target positions",
+            overlap_sigma=args.overlap_sigma, pairs="all ordered target pairs within each position, including self",
+        )
+    else:
+        config["objective"].update(beta=1.0, reduction="mean per block, then mean across blocks")
+    if args.image_choice_weight:
+        config["objective"]["image_choice"] = dict(
+            weight=args.image_choice_weight, temperature=args.image_choice_temperature,
+            query_noise_std=args.image_choice_noise_std, normalization="unit RMS per token before query noise",
+            masks="first image context and first target block broadcast across the microbatch",
+            scores="negative mean squared distance / (2 * temperature), per position across images",
+        )
+        if args.image_choice_pool:
+            config["objective"]["image_choice"].update(
+                pool_size=args.image_choice_pool, candidates_per_query=args.batch_size,
+                selection=args.image_choice_negatives, color="squared L2 of augmented mean RGB in [0,1]",
+                donors="preceding full batches of the same epoch permutation, cyclic; independent crop and flip",
+            )
+    if pilot is not None:
+        config["preprocessing"] = dict(random_crop=pilot.image_size, padding=4, horizontal_flip_p=0.5,
+                                       to_tensor=True, normalize=IMAGENET_NORMALIZE)
     if args.mode == "joint":
         config["objective"].update(
             regularizer=args.regularizer, regularizer_weight=args.regularizer_weight,
@@ -294,10 +378,10 @@ def main():
             "images", "selected_classes", "batch_size", "accumulation_steps", "epochs", "seed",
             "precision", "lr", "start_lr", "final_lr", "warmup_epochs", "weight_decay",
             "final_weight_decay", "ema_start", "ema_end", "mode", "regularizer",
-            "regularizer_weight", "total_steps", "representation_data", "representation_samples",
+            "regularizer_weight", "predictor_noise", "noise_std", "total_steps", "representation_data", "representation_samples",
             "preprocessing", "optimizer", "objective", "schedules", "architecture", "smoke_data",
         )
-        defaults = dict(mode="ema", regularizer="none", regularizer_weight=0.02,
+        defaults = dict(mode="ema", regularizer="none", regularizer_weight=0.02, predictor_noise="none", noise_std=0.0,
                         representation_data=None, representation_samples=1024)
         saved_config = resume_config(checkpoint["config"])
         requested_config = resume_config(config)
@@ -321,6 +405,8 @@ def main():
         lr_schedule._step = checkpoint["lr_schedule_step"]
         wd_schedule._step = checkpoint["wd_schedule_step"]
         torch.set_rng_state(checkpoint["torch_rng_state"])
+        if pilot is not None:
+            pilot.target_counts = checkpoint["cifar10_target_counts"]
         random.setstate(checkpoint["python_rng_state"])
         numpy_state = checkpoint["numpy_rng_state"]
         np.random.set_state((numpy_state[0], np.array(numpy_state[1], dtype=np.uint32), *numpy_state[2:]))
@@ -353,6 +439,8 @@ def main():
             if any(previous.get(key, value) != value for key, value in representation_settings.items()):
                 parser.error("representation analysis settings differ; choose another --output")
     args.output.mkdir(parents=True, exist_ok=True)
+    if pilot is not None:
+        pilot.prepare_output(args.output, step)
     (args.output / "config.json").write_text(json.dumps(config, indent=2), encoding="utf-8")
     if representation_loader is not None:
         representation_output.mkdir(exist_ok=True)
@@ -380,6 +468,8 @@ def main():
         }
         if target_encoder is not None:
             checkpoint["target_encoder"] = target_encoder.state_dict()
+        if pilot is not None:
+            checkpoint["cifar10_target_counts"] = pilot.target_counts
         torch.save(checkpoint, temporary)
         temporary.replace(args.output / "checkpoint.pt")
 
@@ -418,6 +508,11 @@ def main():
 
     if args.resume and next_epoch > 0 and next_batch == 0:
         record_representation(next_epoch - 1)
+    evaluation_encoder = encoder if args.mode == "joint" else target_encoder
+    if pilot is not None and next_batch == 0:
+        if step == 0:
+            save_checkpoint(completed_epoch="init")
+        pilot.measure(evaluation_encoder, device, args.precision, next_epoch, args.epochs, step)
 
     fieldnames = [
         "step", "epoch", "loss", "prediction_loss", "regularization_loss", "grad_norm",
@@ -425,6 +520,10 @@ def main():
         "images", "step_seconds", "images_per_second", "steady_images_per_second", "eta_seconds",
         "cuda_peak_memory_mb", "elapsed_seconds", "warmup",
     ]
+    if args.image_choice_weight:
+        fieldnames.extend(["image_choice_loss", "image_choice_top1"])
+    if args.image_choice_pool:
+        fieldnames.append("negative_rgb_rms")
     log_path = args.output / "metrics.csv"
     previous_rows = []
     if args.resume and log_path.exists():
@@ -474,13 +573,37 @@ def main():
                 loss_sum = 0.0
                 prediction_sum = 0.0
                 regularization_sum = 0.0
+                choice_loss_sum = 0.0
+                choice_top1_sum = 0.0
+                negative_rgb_mse_sum = 0.0
                 context_sum = 0.0
                 target_sum = 0.0
                 for microstep in range(group_size):
                     batch, context_masks, target_masks = next(iterator)
+                    if pilot is not None:
+                        used_targets = (target_masks[0][:1].expand(len(batch[0]), -1) if args.loss in CONDITIONAL_LOSSES
+                                        else torch.cat(target_masks, dim=1))
+                        counts = torch.bincount(used_targets.flatten(),
+                                                minlength=len(pilot.target_counts))
+                        pilot.target_counts += counts
                     images = batch[0].to(device, non_blocking=True)
                     context_indices = context_masks[0].to(device, non_blocking=True)
                     target_indices = [indices.to(device, non_blocking=True) for indices in target_masks]
+                    if noise_generator is not None:
+                        noise_seed = 10000 + args.seed + 1000003 * (microbatches_seen + microstep)
+                        noise_generator.manual_seed(noise_seed % 2**63)
+                    pool_images = candidate_indices = None
+                    if args.image_choice_pool:
+                        donor_ids = preceding_donor_indices(permutation, batch_index + microstep, args.batch_size,
+                                                            args.image_choice_pool)
+                        draw_seed = (20000 + args.seed + 1000003 * (microbatches_seen + microstep)) % 2**63
+                        donors = pilot.donor_views(donor_ids, torch.Generator().manual_seed(draw_seed))
+                        pool_images = torch.cat((images, donors.to(device)), dim=0)
+                        selection_rng = torch.Generator(device=device).manual_seed((draw_seed + 1) % 2**63)
+                        candidate_indices, distances = select_image_candidates(
+                            pool_images, len(images), args.image_choice_negatives, selection_rng,
+                        )
+                        negative_rgb_mse_sum += distances.mean().item() / 3
                     metrics = train_step(
                         encoder, predictor, target_encoder, optimizer,
                         images, context_indices, target_indices, momentum,
@@ -488,10 +611,19 @@ def main():
                         zero_grad=microstep == 0, update=microstep == group_size - 1,
                         mode=args.mode, regularizer=args.regularizer,
                         regularizer_weight=args.regularizer_weight,
+                        predictor_noise=args.predictor_noise, noise_std=args.noise_std, noise_generator=noise_generator,
+                        position_bn=args.position_batch_norm,
+                        loss_kind=args.loss, overlap_sigma=args.overlap_sigma,
+                        image_choice_weight=args.image_choice_weight, image_choice_temperature=args.image_choice_temperature,
+                        image_choice_noise_std=args.image_choice_noise_std,
+                        image_choice_pool_images=pool_images, image_choice_indices=candidate_indices,
                     )
                     loss_sum += metrics["loss"]
                     prediction_sum += metrics.get("prediction_loss", metrics["loss"])
                     regularization_sum += metrics.get("regularization_loss", 0.0)
+                    if args.image_choice_weight:
+                        choice_loss_sum += metrics["image_choice_loss"]
+                        choice_top1_sum += metrics["image_choice_top1"]
                     context_sum += context_indices.shape[1]
                     target_sum += target_indices[0].shape[1]
                 if device.type == "cuda":
@@ -527,6 +659,10 @@ def main():
                 if group_size == 1:
                     row["context_tokens"] = int(row["context_tokens"])
                     row["target_tokens"] = int(row["target_tokens"])
+                if args.image_choice_weight:
+                    row.update(image_choice_loss=choice_loss_sum / group_size, image_choice_top1=choice_top1_sum / group_size)
+                if args.image_choice_pool:
+                    row["negative_rgb_rms"] = math.sqrt(negative_rgb_mse_sum / group_size)
                 writer.writerow(row)
                 log.flush()
                 experiment.log_metrics({key: value for key, value in row.items() if value is not None},
@@ -550,6 +686,8 @@ def main():
             del iterator
             if finished_epoch:
                 record_representation(epoch)
+                if pilot is not None:
+                    pilot.measure(evaluation_encoder, device, args.precision, next_epoch, args.epochs, step)
         if session_updates == 0:
             save_checkpoint()
     print(f"Stopped: {stop_reason}", flush=True)

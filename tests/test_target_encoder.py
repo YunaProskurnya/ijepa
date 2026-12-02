@@ -5,7 +5,7 @@ import unittest
 import torch
 
 from src.models.encoder import VisionTransformer
-from src.models.target_encoder import create_target_encoder, prepare_targets, update_target_encoder
+from src.models.target_encoder import create_target_encoder, position_batch_norm, prepare_targets, update_target_encoder
 
 
 class TestTargetEncoder(unittest.TestCase):
@@ -96,6 +96,19 @@ class TestTargetEncoder(unittest.TestCase):
         self.assertEqual(tuple(targets.shape), (2, 2, 12))
         self.assertFalse(targets.requires_grad)
         self.assertIsNone(targets.grad_fn)
+
+    def test_position_batch_norm_matches_independent_channels_and_frozen_calibration(self):
+        x = torch.randn(8, 4, 3, dtype=torch.float64, requires_grad=True)
+        mixed = x + torch.arange(4).view(1, 4, 1) * 10
+        var, mean = torch.var_mean(mixed, dim=0, correction=0)
+        expected = (mixed - mean) / (var + 1e-5).sqrt()
+        actual = position_batch_norm(mixed)
+        torch.testing.assert_close(actual, expected)
+        direction = torch.randn_like(x)
+        grad = torch.autograd.grad(actual, x, direction, retain_graph=True)[0]
+        torch.testing.assert_close(grad, torch.autograd.grad(expected, x, direction)[0])
+        frozen = position_batch_norm(mixed[:1], (mean.detach(), var.detach()))
+        torch.testing.assert_close(frozen, expected[:1])
 
 
 if __name__ == "__main__":

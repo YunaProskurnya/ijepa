@@ -22,6 +22,7 @@ class MaskCollator(object):
         aspect_ratio=(0.75, 1.5),
         M=4,
         min_keep=10,
+        shared=False,
     ):
         super(MaskCollator, self).__init__()
         if not isinstance(input_size, tuple):
@@ -41,6 +42,7 @@ class MaskCollator(object):
         self.pred_mask_scale = pred_mask_scale
         self.aspect_ratio = aspect_ratio
         self.M = M
+        self.shared = shared
         self.min_keep = min_keep  # minimum number of patches to keep
         self._itr_counter = Value("i", -1)  # collator is shared across worker processes
 
@@ -73,7 +75,7 @@ class MaskCollator(object):
         if min(target_size[0] * target_size[1], context_size[0] * context_size[1]) <= self.min_keep:
             raise ValueError("sampled target/context blocks must contain more than min_keep patches")
 
-        for _ in range(B):
+        for _ in range(1 if self.shared else B):
             target_patches_indices = pick_target_patches(
                 self.height,
                 M=self.M,
@@ -111,6 +113,9 @@ class MaskCollator(object):
             collated_masks_context
         )
 
+        if self.shared:
+            collated_masks_context = [mask.expand(B, -1) for mask in collated_masks_context]
+            collated_masks_target = [mask.expand(B, -1) for mask in collated_masks_target]
         return collated_batch, collated_masks_context, collated_masks_target
 
 

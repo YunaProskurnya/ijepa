@@ -23,6 +23,15 @@ def make_representation_loader(data, image_size, samples, seed, batch_size, devi
     return paths, loader
 
 
+def _entropy_rank(weights):
+    positive = weights[weights > 0]
+    if positive.numel() == 0:
+        return 0.0, 0.0
+    probabilities = positive / positive.sum()
+    entropy = -(probabilities * probabilities.log()).sum().item()
+    return entropy, math.exp(entropy)
+
+
 def spectrum_statistics(features):
     if features.ndim != 2 or features.shape[0] < 2:
         raise ValueError("features must have shape [N, D], N >= 2")
@@ -33,22 +42,18 @@ def spectrum_statistics(features):
 
     n, d = values.shape
 
-    covariance = torch.from_numpy(np.cov(values.numpy(), rowvar=False))
+    covariance = torch.from_numpy(np.atleast_2d(np.cov(values.numpy(), rowvar=False)))
     eigenvalues = torch.linalg.eigvalsh(covariance).flip(0)
-    singular_values = eigenvalues[:min(n - 1, d)].clamp_min(0).sqrt()
-
-    total = singular_values.sum()
-    if total > 0:
-        p = singular_values / total
-        p = p[p > 0]
-        entropy = -(p * p.log()).sum().item()
-    else:
-        entropy = 0.0
+    eigenvalues = eigenvalues[:min(n - 1, d)].clamp_min(0)
+    singular_values = eigenvalues.sqrt()
+    entropy, rank = _entropy_rank(singular_values)
+    _, covariance_rank = _entropy_rank(eigenvalues)
 
     return {
         "singular_values": singular_values.float(),
         "singular_entropy": entropy,
-        "effective_rank": math.exp(entropy) if total > 0 else 0.0,
+        "effective_rank": rank,
+        "covariance_effective_rank": covariance_rank,
         "mean_variance": covariance.diagonal().mean().item(),
         "images": n,
         "feature_dimension": d,
@@ -60,10 +65,14 @@ def patchwise_spectrum_statistics(features):
         raise ValueError("features must have shape [N, P, D] with P >= 1")
 
     statistics = spectrum_statistics(features.mean(dim=1))
-    statistics["patch_effective_ranks"] = torch.tensor([
-        spectrum_statistics(features[:, position, :])["effective_rank"]
-        for position in range(features.shape[1])
-    ])
+    per_position = [spectrum_statistics(patch) for patch in features.unbind(dim=1)]
+    ranks = torch.tensor([s["effective_rank"] for s in per_position])
+    covariance_ranks = torch.tensor([s["covariance_effective_rank"] for s in per_position], dtype=torch.float64)
+    variances = torch.tensor([s["mean_variance"] for s in per_position], dtype=torch.float64)
+    statistics.update(patch_effective_ranks=ranks, patch_variances=variances,
+                      patch_covariance_effective_ranks=covariance_ranks,
+                      patch_median_covariance_effective_rank=covariance_ranks.quantile(0.5).item(),
+                      patch_mean_variance=variances.mean().item())
     return statistics
 
 

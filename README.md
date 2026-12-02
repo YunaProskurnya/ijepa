@@ -3,6 +3,31 @@
 Воспроизведение I-JEPA на PyTorch: наши encoder/predictor, Smooth L1, AdamW и EMA.
 Поддерживается обучение на одном устройстве (CPU или GPU).
 
+## Tiny на CIFAR-10 · эксперименты с шумом предиктора
+
+Пять конфигов `configs/cifar10_tiny_*.json` задают пилот на 20 эпох с seed 0.
+Распакуйте Python-версию CIFAR-10 в `data/cifar-10-batches-py/`. Из обучающей
+выборки пилот берёт 10 000 изображений для предобучения и ещё 2 000 для
+диагностики. Линейная проба обучается на 1 000 размеченных изображений из
+первых 10 000 и оценивается на полном тесте CIFAR-10.
+
+Запуск из корня репозитория без учётной записи Comet:
+
+```sh
+python tests/run_training.py --config configs/cifar10_tiny_noise_none.json
+python tests/run_training.py --config configs/cifar10_tiny_noise_input.json
+python tests/run_training.py --config configs/cifar10_tiny_noise_output.json
+python tests/run_training.py --config configs/cifar10_tiny_ema.json
+python tests/run_training.py --config configs/cifar10_tiny_image_choice.json
+```
+
+Первые три команды сравнивают joint-обучение со Smooth L1 без шума, с шумом
+на входе и на выходе предиктора (σ = 0,1). Четвёртая запускает EMA-учителя,
+пятая добавляет к joint-обучению выбор своей картинки. Для квадратичной L2
+добавьте `--loss squared_l2` и укажите отдельную папку через `--output`.
+Дисперсия, эффективный ранг и финальный top-1 линейной пробы записываются
+в `clean_metrics.json` в папке запуска. Все три метрики считаются без шума.
+
 ## Установка и проверка запуска
 
 Команды выполняются из корня репозитория в активированном Python-окружении.

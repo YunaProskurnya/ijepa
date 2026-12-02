@@ -37,6 +37,27 @@ class TestRepresentationDiagnostics(unittest.TestCase):
 
         self.assertEqual(statistics["effective_rank"], 0)
         torch.testing.assert_close(statistics["patch_effective_ranks"], torch.tensor([2., 2.]))
+        self.assertAlmostEqual(statistics["patch_mean_variance"], 2 / 3)
+        self.assertAlmostEqual(statistics["patch_median_covariance_effective_rank"], 2)
+
+    def test_position_offsets_and_rank_one_variation(self):
+        offsets = torch.tensor([[1., 2.], [-10., 8.], [4., 0.]])
+        features = offsets.repeat(4, 1, 1)
+        collapsed = patchwise_spectrum_statistics(features)
+        self.assertEqual(collapsed["patch_mean_variance"], 0)
+        self.assertEqual(collapsed["patch_median_covariance_effective_rank"], 0)
+
+        direction = torch.tensor([1., 2.])
+        features += torch.arange(4.)[:, None, None] * direction
+        partial = patchwise_spectrum_statistics(features)
+        self.assertAlmostEqual(partial["patch_mean_variance"], (5 / 3) * (1 + 4) / 2)
+        self.assertAlmostEqual(partial["patch_median_covariance_effective_rank"], 1)
+
+        patch = torch.tensor([[2., 0.], [-2., 0.], [0., 1.], [0., -1.]])
+        unequal = patchwise_spectrum_statistics(torch.stack((patch, -patch), dim=1))
+        expected = math.exp(-0.8 * math.log(0.8) - 0.2 * math.log(0.2))
+        self.assertAlmostEqual(unequal["patch_median_covariance_effective_rank"], expected)
+        self.assertGreater(unequal["patch_effective_ranks"][0].item(), expected)
 
     def test_training_records_selected_epochs_and_resumes(self):
         with tempfile.TemporaryDirectory() as temporary:

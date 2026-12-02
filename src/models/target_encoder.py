@@ -16,7 +16,19 @@ def create_target_encoder(encoder):
     return target_encoder
 
 
-def prepare_targets(target_encoder, images, target_indices, *, joint=False, return_features=False):
+def normalize_targets(features):
+    return F.layer_norm(features, (features.shape[-1],), eps=1e-5)
+
+
+def position_batch_norm(tokens, moments=None):
+    mean, variance = (None, None) if moments is None else (x.flatten() for x in moments)
+    flat = tokens.flatten(1)
+    normalized = F.batch_norm(flat, mean, variance, training=moments is None, eps=1e-5)
+    return normalized.reshape_as(tokens)
+
+
+def prepare_targets(target_encoder, images, target_indices, *, joint=False, return_features=False,
+                    position_bn=False):
     """Полное изображение -> нормализованные цели [B,Nt,D]"""
     multiple = isinstance(target_indices, list)
     blocks = target_indices if multiple else [target_indices]
@@ -29,7 +41,9 @@ def prepare_targets(target_encoder, images, target_indices, *, joint=False, retu
             raise ValueError("batch and target blocks must be nonempty")
     with nullcontext() if joint else torch.no_grad():
         features = target_encoder(images)
-        normalized = F.layer_norm(features, (features.shape[-1],), eps=1e-5)
+        normalized = normalize_targets(features)
+        if position_bn:
+            normalized = position_batch_norm(normalized)
         targets = [select_tokens(normalized, indices) for indices in blocks]
     targets = targets if multiple else targets[0]
     return (targets, features) if return_features else targets

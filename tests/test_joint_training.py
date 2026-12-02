@@ -88,6 +88,16 @@ class TestJointTraining(unittest.TestCase):
                 self.images, self.context, self.targets, None, mode="joint",
             )
 
+    def test_zero_noise_reproduces_clean_gradients_at_either_location(self):
+        parameters = [p for module in (self.encoder, self.predictor) for p in module.parameters() if p.requires_grad]
+        gradients = []
+        for location in ("none", "output", "input"):
+            train_step(self.encoder, self.predictor, None, self.optimizer, self.images, self.context,
+                       self.targets[0], None, mode="joint", update=False, predictor_noise=location, noise_std=0)
+            gradients.append(torch.cat([p.grad.flatten() for p in parameters]))
+        self.assertTrue(torch.equal(gradients[0], gradients[1]))
+        self.assertTrue(torch.equal(gradients[0], gradients[2]))
+
 
 if __name__ == "__main__":
     unittest.main()

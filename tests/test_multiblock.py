@@ -70,6 +70,12 @@ class TestMultiblock(unittest.TestCase):
 
 
 class TestPredictionLoss(unittest.TestCase):
+    def test_squared_l2_sums_patches_and_coordinates_then_averages_images_and_blocks(self):
+        first = torch.ones(2, 1, 2)
+        second = torch.stack([torch.ones(3, 2), torch.full((3, 2), 2.0)])
+        loss = prediction_loss([first, second], [torch.zeros_like(first), torch.zeros_like(second)], "squared_l2")
+        torch.testing.assert_close(loss, torch.tensor((2 + 2 + 6 + 24) / 4))
+
     def test_known_values_and_gradient(self):
         prediction = torch.tensor([[[0.5, 3.0]]], requires_grad=True)
         target = torch.tensor([[[0.0, 1.0]]])

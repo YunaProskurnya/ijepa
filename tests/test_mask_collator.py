@@ -31,6 +31,23 @@ class TestMaskCollator(unittest.TestCase):
     def tearDown(self):
         torch.set_rng_state(self.rng_state)
 
+    def test_shared_masks_draw_one_multiblock_mask_per_step(self):
+        items = [(torch.tensor(i), i) for i in range(5)]
+        torch.manual_seed(7)
+        shared = MaskCollator(**OPTIONS, shared=True)
+        actual = [shared(items) for _ in range(3)]
+        rng_after = torch.get_rng_state()
+        torch.manual_seed(7)
+        single = MaskCollator(**OPTIONS)
+        for (images, labels), ctx, blocks in actual:
+            _, ref_context, ref_blocks = single(items[:1])
+            self.assertEqual(labels.tolist(), list(range(5)))
+            self.assertTrue(torch.equal(images, labels))
+            self.assertEqual(len(blocks), 4)
+            for mask, ref in zip(ctx + blocks, ref_context + ref_blocks, strict=True):
+                self.assertTrue(torch.equal(mask, ref.expand(len(items), -1)))
+        self.assertTrue(torch.equal(rng_after, torch.get_rng_state()))
+
     def test_24_batches_match_reference_including_rng_state(self):
         batch = [(torch.full((3, 224, 224), float(index)), index) for index in range(3)]
         for seed in (0, 1, 17):
