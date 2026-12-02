@@ -27,7 +27,7 @@ class TestLinearEvaluationHandoff(unittest.TestCase):
                     for index in range(2):
                         pixels = np.random.default_rng(index).integers(0, 256, (32, 32, 3), dtype=np.uint8)
                         Image.fromarray(pixels).save(folder / f'{index}.png')
-            env = {key: value for key, value in os.environ.items() if not key.upper().startswith('COMET_')}
+            env = {key: value for key, value in os.environ.items() if not key.upper().startswith('CLEARML_')}
             env['PYTHONIOENCODING'] = 'utf-8'
 
             def run(*arguments):
@@ -38,8 +38,6 @@ class TestLinearEvaluationHandoff(unittest.TestCase):
             for mode, regularizer in (('ema', 'none'), ('joint', 'sigreg'), ('joint', 'visreg')):
                 with self.subTest(mode=mode, regularizer=regularizer):
                     output = root / regularizer
-                    # Existing helper mocks only the training Comet SDK. It runs the
-                    # unchanged scripts/train.py, not a reconstructed checkpoint fixture.
                     run('tests/run_training.py', '--smoke-test', '--mode', mode,
                         '--regularizer', regularizer, '--max-steps', '1', '--output', output)
                     checkpoint = output / 'checkpoint.pt'
@@ -51,7 +49,7 @@ class TestLinearEvaluationHandoff(unittest.TestCase):
                         checkpoint=str(checkpoint), train=str(root / 'train'), val=str(root / 'val'),
                         cache=str(output / 'features'), output=str(output / 'linear_cached.json'),
                         epochs=1, batch_size=2, probe_batch_size=2, device='cpu',
-                        precision='fp32', num_workers=0, seed=0, comet=False,
+                        precision='fp32', num_workers=0, seed=0, tracker='none',
                     )))
                     run('scripts/prepare_linear_cache.py', '--config', config_path)
                     run('scripts/evaluate_linear_cached.py', '--config', config_path)
@@ -64,7 +62,6 @@ class TestLinearEvaluationHandoff(unittest.TestCase):
                     self.assertEqual(len(report['metrics']['trials']), 12)
                     self.assertEqual(report['metrics']['best']['val_images'], 4)
                     self.assertTrue((output / 'linear_cached.best.md').is_file())
-                    self.assertFalse((output / 'comet.json').exists())
 
 
 if __name__ == '__main__':

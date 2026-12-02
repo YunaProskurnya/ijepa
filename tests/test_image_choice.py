@@ -1,5 +1,4 @@
 import math
-import os
 from pathlib import Path
 import sys
 import tempfile
@@ -84,7 +83,7 @@ class TestImageChoice(unittest.TestCase):
                 argv = ["train.py", "--config", str(ROOT / "configs/cifar10_tiny_image_choice.json"),
                         "--data", str(ROOT / "data"), "--output", str(Path(temp) / mode), "--max-steps", "1",
                         "--image-choice-pool", "256", "--image-choice-negatives", mode]
-                with patch.object(sys, "argv", argv), patch.dict(os.environ, COMET_API_KEY="test-key"), \
+                with patch.object(sys, "argv", argv), \
                         patch.object(train, "start_run_tracker"), \
                         patch.object(train, "train_step", side_effect=observe):
                     train.main()
@@ -116,7 +115,7 @@ class TestImageChoice(unittest.TestCase):
         def run(output, *extra):
             argv = ["train.py", "--smoke-test", "--output", str(output), "--mode", "joint", "--regularizer", "none",
                     "--image-choice-weight", "1", "--image-choice-noise-std", "0.1", *extra]
-            with patch.object(sys, "argv", argv), patch.dict(os.environ, COMET_API_KEY="test-key"), \
+            with patch.object(sys, "argv", argv), \
                     patch.object(train, "start_run_tracker"):
                 train.main()
 
@@ -183,7 +182,7 @@ class TestImageChoice(unittest.TestCase):
                 argv = ["train.py", "--config", str(ROOT / "configs/cifar10_tiny_image_choice.json"),
                         "--data", str(ROOT / "data"), "--output", str(Path(temp) / str(sigma)), "--max-steps", "1",
                         "--image-choice-noise-std", str(sigma)]
-                with patch.object(sys, "argv", argv), patch.dict(os.environ, COMET_API_KEY="test-key"), \
+                with patch.object(sys, "argv", argv), \
                         patch.object(train, "start_run_tracker"), \
                         patch.object(train, "train_step", side_effect=observe):
                     train.main()

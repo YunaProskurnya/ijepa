@@ -2,7 +2,6 @@ import argparse
 import csv
 import json
 import math
-import os
 from pathlib import Path
 import random
 import shutil
@@ -101,9 +100,8 @@ def parse_args(argv=None, settings=None):
     parser.add_argument("--image-choice-noise-std", type=float, default=0.0)
     parser.add_argument("--image-choice-pool", type=int, default=0)
     parser.add_argument("--image-choice-negatives", choices=("uniform", "rgb"), default="uniform")
-    parser.add_argument("--tracker", choices=("comet", "clearml", "none"), default="comet")
+    parser.add_argument("--tracker", choices=("clearml", "none"), default="none")
     parser.add_argument("--tracker-project", default="rejepa")
-    parser.add_argument("--tracker-workspace", default="superustam")
     if settings is not None:
         apply_config_defaults(parser, settings)
     args = parse_config_args(parser, argv)
@@ -175,9 +173,6 @@ def parse_args(argv=None, settings=None):
 
 def main(argv=None, settings=None):
     parser, args = parse_args(argv, settings)
-
-    if args.tracker == "comet" and not os.environ.get("COMET_API_KEY"):
-        parser.error("COMET_API_KEY is required; source .env before running")
 
     random.seed(args.seed)
     np.random.seed(args.seed % (2**32))
@@ -451,7 +446,7 @@ def main(argv=None, settings=None):
     if representation_loader is not None:
         representation_output.mkdir(exist_ok=True)
         settings_path.write_text(json.dumps(representation_settings, indent=2), encoding="utf-8")
-    experiment = start_run_tracker(args.tracker, project=args.tracker_project, workspace=args.tracker_workspace,
+    experiment = start_run_tracker(args.tracker, project=args.tracker_project,
                                    task_name=args.output.name)
     experiment.log_parameters(config)
     if args.smoke_test:

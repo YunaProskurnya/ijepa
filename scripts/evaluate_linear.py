@@ -20,7 +20,7 @@ sys.path.insert(0, str(ROOT))
 from src.linear_probe import evaluate_linear_probe, make_probe_loaders
 from src.linear_probe_final import evaluate_final_linear_probe, make_final_probe_loaders
 from src.models.encoder import VisionTransformer
-from src.tracking import start_tracker
+from src.run_tracker import start_run_tracker
 from src.config import parse_config_args
 from src.linear_probe_report import summary_paths, write_probe_summary
 
@@ -75,9 +75,8 @@ def parse_args(argv=None, *, selected_only=False):
     parser.add_argument("--probe-lr", type=float,
                         help="monitor only (default 0.001); final evaluates the documented LR grid")
     parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--comet", action=argparse.BooleanOptionalAction, default=False)
-    parser.add_argument("--comet-workspace", default="superustam")
-    parser.add_argument("--comet-project", default="rejepa")
+    parser.add_argument("--tracker", choices=("none", "clearml"), default="none")
+    parser.add_argument("--tracker-project", default="rejepa")
     args = parse_config_args(parser, argv)
     for name in ('checkpoint', 'train', 'val', 'output'):
         if getattr(args, name) is None:
@@ -160,12 +159,9 @@ def run_evaluation(resources, argv=None, *, selected_only=False):
                   checkpoint_regularizer=checkpoint['config'].get('regularizer', 'none'),
                   class_to_idx=loaders[0].dataset.class_to_idx,
                   checkpoint_step=checkpoint.get("step"), torch_version=str(torch.__version__))
-    tracker = start_tracker(
-        args.output.parent, {f"evaluation_{args.mode}": config}, enabled=args.comet,
-        workspace=args.comet_workspace, project=args.comet_project,
-        resume=(args.output.parent / "comet.json").exists(),
-    )
+    tracker = start_run_tracker(args.tracker, project=args.tracker_project, task_name=args.output.stem)
     resources.callback(tracker.end)
+    tracker.log_parameters(config)
     options = dict(epochs=args.probe_epochs, batch_size=args.probe_batch_size,
                    seed=args.seed, precision=args.precision)
     if args.selected_recipe is not None:

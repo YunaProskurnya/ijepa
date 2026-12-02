@@ -189,10 +189,10 @@ class TestFinalLinearProbe(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             output = str(Path(temporary) / 'result.json')
             _, args = parse_args(['--config', str(config_path), '--output', output,
-                                  '--train', temporary, '--no-comet'], selected_only=True)
+                                  '--train', temporary, '--tracker', 'none'], selected_only=True)
             self.assertEqual(args.train, Path(temporary))
             self.assertEqual(args.output, Path(output))
-            self.assertFalse(args.comet)
+            self.assertEqual(args.tracker, "none")
             self.assertEqual(args.selected_recipe, dict(representations=['last4'],
                              heads=['batchnorm_linear'], learning_rates=[0.05], weight_decays=[0.0]))
             self.assertEqual((args.probe_epochs, args.probe_batch_size), (50, 16384))

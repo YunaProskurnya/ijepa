@@ -16,7 +16,7 @@ from src.config import parse_config_args
 from src.linear_probe_cache import FeatureCache, prepare_feature_cache
 from src.linear_probe_final import evaluate_final_linear_probe, make_final_probe_loaders
 from src.linear_probe_report import summary_paths, write_probe_summary
-from src.tracking import start_tracker
+from src.run_tracker import start_run_tracker
 
 
 def parse_args(argv=None, *, prepare=False):
@@ -35,9 +35,8 @@ def parse_args(argv=None, *, prepare=False):
     parser.add_argument('--precision', choices=('fp32', 'bf16'), default='bf16', help='encoder precision (prepare only)')
     parser.add_argument('--device', default='cuda')
     parser.add_argument('--seed', type=int, default=0)
-    parser.add_argument('--comet', action=argparse.BooleanOptionalAction, default=False)
-    parser.add_argument('--comet-workspace', default='superustam')
-    parser.add_argument('--comet-project', default='rejepa')
+    parser.add_argument("--tracker", choices=("none", "clearml"), default="none")
+    parser.add_argument("--tracker-project", default="rejepa")
     args = parse_config_args(parser, argv)
     required = ('cache', 'checkpoint', 'train', 'val') if prepare else ('cache', 'output')
     for name in required:
@@ -111,7 +110,7 @@ def main(argv=None, *, prepare=False):
 
     cache = FeatureCache(args.cache)
     # The cache, not optional preparation paths in the JSON, identifies the encoder.
-    # Keep per-image provenance on disk instead of duplicating it in every report/Comet.
+    # Keep per-image provenance on disk instead of duplicating it in every report.
     metadata = dict(cache.metadata)
     metadata['provenance'] = {key: value for key, value in metadata['provenance'].items()
                               if key != 'dataset_samples'}
@@ -122,11 +121,9 @@ def main(argv=None, *, prepare=False):
               if key not in ('checkpoint', 'train', 'val', 'precision', 'batch_size', 'num_workers')}
     config['cache_metadata'] = metadata
     with ExitStack() as resources:
-        tracker = start_tracker(args.output.parent, {'evaluation_final_cached': config},
-                                enabled=args.comet, workspace=args.comet_workspace,
-                                project=args.comet_project,
-                                resume=(args.output.parent / 'comet.json').exists())
+        tracker = start_run_tracker(args.tracker, project=args.tracker_project, task_name=args.output.stem)
         resources.callback(tracker.end)
+        tracker.log_parameters(config)
 
         def progress(row):
             print(f"Cached linear probe: epoch={row['epoch']}/{row['epochs']} "

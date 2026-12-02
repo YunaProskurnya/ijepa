@@ -26,6 +26,8 @@ python scripts/train.py experiment=cifar10_tiny_ema training.seed=1 system.devic
 папки и трекер через `system`. Для повторного запуска с изменёнными параметрами
 выберите отдельную папку: `system.output=runs/input-l2-seed0`.
 Для локального запуска без сервера добавьте `system.tracker=none`.
+JSON-запуски и отдельные скрипты линейной пробы по умолчанию работают
+локально. Для записи результатов в ClearML передайте им `--tracker clearml`.
 В ClearML записываются параметры, метрики шагов, дисперсия и эффективный
 ранг на контрольных эпохах, а после завершения обучения — top-1 линейной пробы.
 
@@ -55,9 +57,6 @@ python tests/run_training.py --config configs/cifar10_tiny_image_choice.json
 
 ```sh
 python -m pip install -r requirements.txt
-set -a
-source .env
-set +a
 python scripts/train.py --config configs/smoke.json
 ```
 
@@ -65,24 +64,6 @@ python scripts/train.py --config configs/smoke.json
 ничего не скачивает и сохраняет конфигурацию, метрики и checkpoint.
 Каждому новому запуску нужна отдельная папка `--output`.
 
-## Comet
-
-При запуске через прежний JSON-интерфейс трекером по умолчанию служит Comet с проектом `superustam/rejepa`. Загрузите локальный API key:
-
-```sh
-source .venv/bin/activate
-set -a
-source .env
-set +a
-python scripts/train.py --config configs/imagenet100_vit_base.json
-```
-
-`.env` исключён из Git. На другом компьютере задайте `COMET_API_KEY` в окружении.
-В Comet отправляются параметры запуска, метрики каждого шага и финальные
-веса encoder, predictor и target encoder через
-[`log_model`](https://www.comet.com/docs/v2/integrations/ml-frameworks/pytorch/).
-При выбранном Comet требуется `COMET_API_KEY`. Каждый запуск с этим трекером,
-включая smoke test и `--resume`, создаёт отдельный Comet experiment.
 
 ## ImageNet100
 
@@ -305,7 +286,7 @@ python /home/container/rejepa/scripts/train.py \
 
 ### Анализ сохранённых эпох
 
-Готовые `checkpoint_N.pt` можно анализировать без процесса обучения и Comet.
+Готовые `checkpoint_N.pt` можно анализировать без процесса обучения.
 Для сравнения эпох используется фиксированный resize и center crop, а при
 обучении — случайный crop. Нормализация ImageNet общая. Patch tokens усредняются
 по изображению; из ковариации считаются спектр, его энтропия,
@@ -380,7 +361,7 @@ python scripts/evaluate_linear_cached.py --config configs/linear_probe_cached.js
 оценку без новых проходов encoder. Для другого checkpoint нужен отдельный кэш.
 Итоговая оценка перебирает 24 варианта голов (12 для маленького encoder с менее
 чем четырьмя блоками), обучает их LARS 50 эпох и выбирает лучшую по val top-1.
-Comet для оценки по умолчанию отключён; подготовка признаков занимает время.
+ClearML для оценки по умолчанию отключён; подготовка признаков занимает время.
 
 | Файл | Содержимое |
 | --- | --- |
@@ -429,7 +410,7 @@ Linear с bias, Adam, LR 0.001, 30 эпох, batch 256. Перебора и пе
 Можно менять `every`, чтобы постепенно дополнить редкую кривую. Во время работы
 выводятся время точки и оценка оставшегося времени. Даже лёгкий probe по сотням
 checkpoint требует времени: сначала оцените несколько эпох с `every: 50`.
-Comet и API key не нужны. Для графиков установите обновлённый `requirements.txt`.
+Оценку можно проводить локально. Для графиков установите обновлённый `requirements.txt`.
 
 Сравнение готовых кривых для презентации без GPU:
 

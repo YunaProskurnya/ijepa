@@ -107,10 +107,10 @@ class TestFeatureCache(unittest.TestCase):
             config = dict(checkpoint=str(checkpoint), train=str(root / 'train'), val=str(root / 'val'),
                           cache=str(root / 'features'), output=str(root / 'result.json'), epochs=2,
                           batch_size=2, probe_batch_size=4, num_workers=0, precision='fp32', device='cpu',
-                          comet=False, seed=13)
+                          tracker='none', seed=13)
             config_file = root / 'config.json'
             config_file.write_text(json.dumps(config))
-            env = {key: value for key, value in os.environ.items() if not key.upper().startswith('COMET_')}
+            env = {key: value for key, value in os.environ.items() if not key.upper().startswith('CLEARML_')}
             env['PYTHONIOENCODING'] = 'utf-8'
 
             def run(script):
@@ -145,7 +145,6 @@ class TestFeatureCache(unittest.TestCase):
             manifest = json.loads((root / 'features' / 'manifest.json').read_text())
             self.assertEqual(len(manifest['provenance']['checkpoint_sha256']), 64)
             self.assertEqual(manifest['provenance']['class_to_idx'], {'a': 0, 'b': 1})
-            self.assertFalse((root / 'comet.json').exists())
 
 
 if __name__ == '__main__':

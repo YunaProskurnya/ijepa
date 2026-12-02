@@ -152,11 +152,11 @@ class TestLinearProbeCurve(unittest.TestCase):
             self.assertEqual([int(row['epoch']) for row in rows], [1])
             self.assertTrue((output / 'linear_curve.svg').is_file())
 
-    def test_real_cli_handles_ema_sigreg_visreg_and_comparison_plot_without_comet(self):
+    def test_real_cli_handles_ema_sigreg_visreg_and_comparison_plot_without_tracker(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             self.make_data(root)
-            env = {key: value for key, value in os.environ.items() if not key.upper().startswith('COMET_')}
+            env = {key: value for key, value in os.environ.items() if not key.upper().startswith('CLEARML_')}
             env['PYTHONIOENCODING'] = 'utf-8'
             csvs = []
             for regularizer in ('none', 'sigreg', 'visreg'):
@@ -179,7 +179,6 @@ class TestLinearProbeCurve(unittest.TestCase):
                                  {'target_encoder' if regularizer == 'none' else 'encoder'})
                 for suffix in ('.png', '.svg'):
                     self.assertGreater((output / f'linear_curve{suffix}').stat().st_size, 100)
-                self.assertFalse((output / 'comet.json').exists())
             result = subprocess.run([sys.executable, 'scripts/plot_linear_curves.py', '--csv', *csvs,
                                      '--labels', 'EMA', 'SIGReg', 'VISReg', '--output', str(root / 'comparison')],
                                     cwd=ROOT, env=env, capture_output=True, text=True, timeout=120)

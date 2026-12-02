@@ -90,9 +90,7 @@ class TestExecutionOptions(unittest.TestCase):
                     torch.save(checkpoint, checkpoint_path)
                     config_path.write_text(json.dumps(config))
                     arguments.extend(("--resume", str(checkpoint_path)))
-                with patch.object(sys, "argv", arguments), patch.dict(
-                    "os.environ", {"COMET_API_KEY": "test-key"},
-                ), patch.object(train, "start_run_tracker"), patch(
+                with patch.object(sys, "argv", arguments), patch.object(train, "start_run_tracker"), patch(
                     "torch.compile", side_effect=lambda model, **kwargs:
                     original_compile(model, backend="aot_eager", **kwargs),
                 ) as compile_call, redirect_stdout(StringIO()):

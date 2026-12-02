@@ -11,9 +11,8 @@ checkpoint_every: 100
 benchmark_warmup: 5
 max_seconds: null
 resume: null
-tracker: comet
+tracker: clearml
 tracker_project: rejepa
-tracker_workspace: superustam
 compile: true
 fused_adamw: true
 cudnn_benchmark: true
