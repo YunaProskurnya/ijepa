@@ -1,0 +1,14 @@
+defaults:
+  - default
+
+dataset: cifar10-pilot
+data: data
+representation_data: null
+device: cpu
+precision: fp32
+num_workers: 0
+compile: false
+fused_adamw: false
+cudnn_benchmark: false
+tracker: clearml
+output: runs/${hydra:runtime.choices.experiment}-seed${training.seed}

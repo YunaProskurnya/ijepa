@@ -85,7 +85,7 @@ class TestImageChoice(unittest.TestCase):
                         "--data", str(ROOT / "data"), "--output", str(Path(temp) / mode), "--max-steps", "1",
                         "--image-choice-pool", "256", "--image-choice-negatives", mode]
                 with patch.object(sys, "argv", argv), patch.dict(os.environ, COMET_API_KEY="test-key"), \
-                        patch.object(train, "start"), patch.object(train, "log_model"), \
+                        patch.object(train, "start_run_tracker"), \
                         patch.object(train, "train_step", side_effect=observe):
                     train.main()
         self.assertTrue(torch.equal(outputs[0][0], outputs[1][0]))
@@ -117,7 +117,7 @@ class TestImageChoice(unittest.TestCase):
             argv = ["train.py", "--smoke-test", "--output", str(output), "--mode", "joint", "--regularizer", "none",
                     "--image-choice-weight", "1", "--image-choice-noise-std", "0.1", *extra]
             with patch.object(sys, "argv", argv), patch.dict(os.environ, COMET_API_KEY="test-key"), \
-                    patch.object(train, "start"), patch.object(train, "log_model"):
+                    patch.object(train, "start_run_tracker"):
                 train.main()
 
         with tempfile.TemporaryDirectory() as temp:
@@ -184,6 +184,6 @@ class TestImageChoice(unittest.TestCase):
                         "--data", str(ROOT / "data"), "--output", str(Path(temp) / str(sigma)), "--max-steps", "1",
                         "--image-choice-noise-std", str(sigma)]
                 with patch.object(sys, "argv", argv), patch.dict(os.environ, COMET_API_KEY="test-key"), \
-                        patch.object(train, "start"), patch.object(train, "log_model"), \
+                        patch.object(train, "start_run_tracker"), \
                         patch.object(train, "train_step", side_effect=observe):
                     train.main()

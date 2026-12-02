@@ -50,7 +50,7 @@ class TestCIFAR10Pilot(unittest.TestCase):
             argv = ["train.py", "--config", str(config), "--output", str(output), "--batch-size", "10",
                     "--device", "cpu", "--epochs", "2", *options]
             with patch.object(sys, "argv", argv), patch.dict(os.environ, COMET_API_KEY="test-key"), \
-                    patch.object(train, "start"), patch.object(train, "log_model"), \
+                    patch.object(train, "start_run_tracker"), \
                     patch.object(train, "CIFAR10Pilot", side_effect=miniature), \
                     patch("src.cifar10_pilot.datasets.CIFAR10", side_effect=Fixture) as datasets:
                 train.main()
@@ -149,7 +149,7 @@ class TestCIFAR10Pilot(unittest.TestCase):
                 argv = ["train.py", "--config", str(config), "--data", str(ROOT / "data"), "--max-steps", "1",
                         "--output", str(output), "--device", "cpu"]
                 with patch.object(sys, "argv", argv), patch.dict(os.environ, COMET_API_KEY="test-key"), \
-                        patch.object(train, "start"), patch.object(train, "log_model"), \
+                        patch.object(train, "start_run_tracker"), \
                         patch.object(train, "train_step", side_effect=observe):
                     train.main()
                 results = json.loads((output / "clean_metrics.json").read_text())

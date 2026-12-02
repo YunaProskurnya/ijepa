@@ -5,5 +5,7 @@ numpy
 Pillow
 matplotlib>=3.7
 comet_ml>=3.49
+clearml
+hydra-core>=1.3
 
 kaggle

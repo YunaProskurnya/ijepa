@@ -1,0 +1,8 @@
+# @package _global_
+defaults:
+  - /recipe: cifar10_tiny
+  - override /system: cifar10_pilot
+
+training:
+  predictor_noise: output
+  noise_std: 0.1

@@ -9,8 +9,8 @@ import shutil
 import sys
 import time
 
-from comet_ml import start
-from comet_ml.integration.pytorch import log_model
+import hydra
+from omegaconf import OmegaConf
 import numpy as np
 import PIL
 import torch
@@ -23,7 +23,8 @@ sys.path.insert(0, str(ROOT))
 from src.models.encoder import VisionTransformer
 from src.models.predictor import VisionTransformerPredictor
 from src.models.target_encoder import create_target_encoder
-from src.config import parse_config_args
+from src.config import apply_config_defaults, parse_config_args
+from src.run_tracker import start_run_tracker
 from src.cifar10_pilot import CIFAR10Pilot, preceding_donor_indices
 from src.image_choice import select_image_candidates, validate_image_choice
 from src.losses import CONDITIONAL_LOSSES
@@ -51,7 +52,7 @@ def resume_config(config):
     return {**config, "optimizer": {**optimizer, "defaults": defaults}}
 
 
-def parse_args(argv=None):
+def parse_args(argv=None, settings=None):
     parser = argparse.ArgumentParser(description="Single-device I-JEPA training")
     parser.add_argument("--config", type=Path, help="JSON experiment settings; CLI options take precedence")
     parser.add_argument("--data", type=Path)
@@ -100,6 +101,11 @@ def parse_args(argv=None):
     parser.add_argument("--image-choice-noise-std", type=float, default=0.0)
     parser.add_argument("--image-choice-pool", type=int, default=0)
     parser.add_argument("--image-choice-negatives", choices=("uniform", "rgb"), default="uniform")
+    parser.add_argument("--tracker", choices=("comet", "clearml", "none"), default="comet")
+    parser.add_argument("--tracker-project", default="rejepa")
+    parser.add_argument("--tracker-workspace", default="superustam")
+    if settings is not None:
+        apply_config_defaults(parser, settings)
     args = parse_config_args(parser, argv)
     if args.shared_masks and args.collator != "custom":
         parser.error("--shared-masks requires the custom collator")
@@ -167,10 +173,10 @@ def parse_args(argv=None):
     return parser, args
 
 
-def main():
-    parser, args = parse_args()
+def main(argv=None, settings=None):
+    parser, args = parse_args(argv, settings)
 
-    if not os.environ.get("COMET_API_KEY"):
+    if args.tracker == "comet" and not os.environ.get("COMET_API_KEY"):
         parser.error("COMET_API_KEY is required; source .env before running")
 
     random.seed(args.seed)
@@ -445,7 +451,8 @@ def main():
     if representation_loader is not None:
         representation_output.mkdir(exist_ok=True)
         settings_path.write_text(json.dumps(representation_settings, indent=2), encoding="utf-8")
-    experiment = start(api_key=os.environ["COMET_API_KEY"], project_name="rejepa", workspace="superustam")
+    experiment = start_run_tracker(args.tracker, project=args.tracker_project, workspace=args.tracker_workspace,
+                                   task_name=args.output.name)
     experiment.log_parameters(config)
     if args.smoke_test:
         print("Synthetic images: checks execution only, not representation quality.", flush=True)
@@ -509,10 +516,22 @@ def main():
     if args.resume and next_epoch > 0 and next_batch == 0:
         record_representation(next_epoch - 1)
     evaluation_encoder = encoder if args.mode == "joint" else target_encoder
+
+    def measure_pilot():
+        pilot.measure(evaluation_encoder, device, args.precision, next_epoch, args.epochs, step)
+        curve = pilot.results["curve"]
+        if curve and curve[-1]["step"] == step:
+            row = curve[-1]
+            metrics = {key: row[key] for key in ("patch_mean_variance", "patch_median_covariance_effective_rank")}
+            probe = pilot.results.get("linear_probe")
+            if probe and probe["step"] == step:
+                metrics["linear_probe_test_top1"] = probe["test_top1"]
+            experiment.log_metrics(metrics, step=step, epoch=next_epoch)
+
     if pilot is not None and next_batch == 0:
         if step == 0:
             save_checkpoint(completed_epoch="init")
-        pilot.measure(evaluation_encoder, device, args.precision, next_epoch, args.epochs, step)
+        measure_pilot()
 
     fieldnames = [
         "step", "epoch", "loss", "prediction_loss", "regularization_loss", "grad_norm",
@@ -687,7 +706,7 @@ def main():
             if finished_epoch:
                 record_representation(epoch)
                 if pilot is not None:
-                    pilot.measure(evaluation_encoder, device, args.precision, next_epoch, args.epochs, step)
+                    measure_pilot()
         if session_updates == 0:
             save_checkpoint()
     print(f"Stopped: {stop_reason}", flush=True)
@@ -698,9 +717,20 @@ def main():
     model_state = {"encoder": encoder.state_dict(), "predictor": predictor.state_dict()}
     if target_encoder is not None:
         model_state["target_encoder"] = target_encoder.state_dict()
-    log_model(experiment, model_state, model_name="rejepa")
+    experiment.log_model(model_state, model_name="rejepa")
     experiment.end()
 
 
+@hydra.main(config_path="../configs", config_name="config", version_base="1.3")
+def hydra_main(cfg):
+    system = OmegaConf.to_container(cfg.system, resolve=True)
+    training = OmegaConf.to_container(cfg.training, resolve=True)
+    main([], {**system, **training})
+
+
 if __name__ == "__main__":
-    main()
+    first = sys.argv[1:2]
+    if first and (not first[0].startswith("-") or first[0] in ("--cfg", "--multirun", "-m", "--hydra-help", "--info")):
+        hydra_main()
+    else:
+        main()

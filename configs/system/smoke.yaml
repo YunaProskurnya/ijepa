@@ -1,0 +1,14 @@
+defaults:
+  - default
+
+smoke_test: true
+device: cpu
+precision: fp32
+num_workers: 0
+data: null
+representation_data: null
+tracker: none
+compile: false
+fused_adamw: false
+cudnn_benchmark: false
+output: runs/smoke

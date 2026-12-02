@@ -62,15 +62,19 @@ def parse_config_args(parser, argv=None):
         if not isinstance(config, dict):
             parser.error("config must contain a JSON object")
 
-        actions = {
-            action.dest: action for action in parser._actions
-            if action.option_strings and action.dest not in ("config", "help")
-        }
-        unknown = sorted(set(config) - set(actions))
-        if unknown:
-            parser.error(f"unknown config option(s): {', '.join(unknown)}")
-        # Validate every supplied value, including values later overridden by CLI.
-        values = {name: _config_value(parser, actions[name], value)
-                  for name, value in config.items()}
-        parser.set_defaults(**values)
+        apply_config_defaults(parser, config)
     return parser.parse_args(argv)
+
+
+def apply_config_defaults(parser, config):
+    actions = {
+        action.dest: action for action in parser._actions
+        if action.option_strings and action.dest not in ("config", "help")
+    }
+    unknown = sorted(set(config) - set(actions))
+    if unknown:
+        parser.error(f"unknown config option(s): {', '.join(unknown)}")
+    # Validate every supplied value, including values later overridden by CLI.
+    values = {name: _config_value(parser, actions[name], value)
+              for name, value in config.items()}
+    parser.set_defaults(**values)

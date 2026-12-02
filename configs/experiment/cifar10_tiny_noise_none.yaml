@@ -1,0 +1,4 @@
+# @package _global_
+defaults:
+  - /recipe: cifar10_tiny
+  - override /system: cifar10_pilot

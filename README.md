@@ -11,7 +11,25 @@
 диагностики. Линейная проба обучается на 1 000 размеченных изображений из
 первых 10 000 и оценивается на полном тесте CIFAR-10.
 
-Запуск из корня репозитория без учётной записи Comet:
+Для командного запуска установите зависимости из `requirements.txt` и задайте
+`CLEARML_API_ACCESS_KEY` и `CLEARML_API_SECRET_KEY` в окружении. Для своего
+сервера настройте адреса ClearML как обычно в окружении команды.
+
+```sh
+python scripts/train.py experiment=cifar10_tiny_noise_input
+python scripts/train.py experiment=cifar10_tiny_ema training.seed=1 system.device=cuda
+```
+
+Остальные имена экспериментов: `cifar10_tiny_noise_none`,
+`cifar10_tiny_noise_output`, `cifar10_tiny_image_choice`. Параметры обучения
+переопределяются через `training` (например, `training.loss=squared_l2`),
+папки и трекер через `system`. Для повторного запуска с изменёнными параметрами
+выберите отдельную папку: `system.output=runs/input-l2-seed0`.
+Для локального запуска без сервера добавьте `system.tracker=none`.
+В ClearML записываются параметры, метрики шагов, дисперсия и эффективный
+ранг на контрольных эпохах, а после завершения обучения — top-1 линейной пробы.
+
+Исходные команды с JSON-конфигами для воспроизведения первого коммита:
 
 ```sh
 python tests/run_training.py --config configs/cifar10_tiny_noise_none.json
@@ -49,7 +67,7 @@ python scripts/train.py --config configs/smoke.json
 
 ## Comet
 
-Comet включён для каждого запуска в `superustam/rejepa`. Загрузите локальный API key:
+При запуске через прежний JSON-интерфейс трекером по умолчанию служит Comet с проектом `superustam/rejepa`. Загрузите локальный API key:
 
 ```sh
 source .venv/bin/activate
@@ -63,8 +81,8 @@ python scripts/train.py --config configs/imagenet100_vit_base.json
 В Comet отправляются параметры запуска, метрики каждого шага и финальные
 веса encoder, predictor и target encoder через
 [`log_model`](https://www.comet.com/docs/v2/integrations/ml-frameworks/pytorch/).
-Без `COMET_API_KEY` обучение не запускается. Флагов включения и отключения Comet нет.
-Каждый запуск, включая smoke test и `--resume`, создаёт отдельный Comet experiment.
+При выбранном Comet требуется `COMET_API_KEY`. Каждый запуск с этим трекером,
+включая smoke test и `--resume`, создаёт отдельный Comet experiment.
 
 ## ImageNet100
 

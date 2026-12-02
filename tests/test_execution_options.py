@@ -52,7 +52,7 @@ class TestExecutionOptions(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         for name in ("sigreg", "visreg"):
             args = train.parse_args(["--config", str(root / "configs" /
-                                    f"imagenet100_vit_base_400ep_sk_container_{name}.json")])[1]
+                                    f"imagenet100_vit_base_400ep_sk_container_{name}_speedup.json")])[1]
             self.assertTrue(args.compile and args.fused_adamw and args.cudnn_benchmark)
             self.assertEqual((args.precision, args.batch_size), ("bf16", 128))
 
@@ -92,7 +92,7 @@ class TestExecutionOptions(unittest.TestCase):
                     arguments.extend(("--resume", str(checkpoint_path)))
                 with patch.object(sys, "argv", arguments), patch.dict(
                     "os.environ", {"COMET_API_KEY": "test-key"},
-                ), patch.object(train, "start"), patch.object(train, "log_model"), patch(
+                ), patch.object(train, "start_run_tracker"), patch(
                     "torch.compile", side_effect=lambda model, **kwargs:
                     original_compile(model, backend="aot_eager", **kwargs),
                 ) as compile_call, redirect_stdout(StringIO()):
