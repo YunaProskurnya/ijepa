@@ -57,6 +57,10 @@ class TestJointTraining(unittest.TestCase):
 
     def test_regularization_receives_all_full_image_patch_positions(self):
         received = []
+        with torch.no_grad():
+            self.encoder.norm.weight.fill_(2)
+            self.encoder.norm.bias.fill_(0.5)
+            expected = self.encoder(self.images)
 
         def regularize(features, name):
             received.append((features, name))
@@ -67,6 +71,7 @@ class TestJointTraining(unittest.TestCase):
 
         self.assertEqual(len(received), 1)
         self.assertEqual(received[0][0].shape, (2, 4, 12))
+        torch.testing.assert_close(received[0][0], expected)
         self.assertEqual(received[0][1], "sigreg")
         self.assertAlmostEqual(
             metrics["loss"], metrics["prediction_loss"] + 0.5 * metrics["regularization_loss"],
@@ -87,6 +92,35 @@ class TestJointTraining(unittest.TestCase):
                 self.encoder, self.predictor, self.encoder, self.optimizer,
                 self.images, self.context, self.targets, None, mode="joint",
             )
+
+    def test_dv_trains_both_encoder_passes_and_predictor_without_regularization(self):
+        outputs = []
+
+        def collect(_, __, output):
+            output.retain_grad()
+            outputs.append(output)
+
+        hook = self.encoder.register_forward_hook(collect)
+        previous = self.predictor.predictor_proj.weight.detach().clone()
+        try:
+            metrics = train_step(
+                self.encoder, self.predictor, None, self.optimizer,
+                self.images, self.context, self.targets, None,
+                mode="joint", prediction_loss_type="dv",
+            )
+        finally:
+            hook.remove()
+        self.assertEqual(len(outputs), 2)
+        for output in outputs:
+            self.assertGreater(output.grad.abs().sum().item(), 0)
+        self.assertFalse(torch.equal(previous, self.predictor.predictor_proj.weight))
+        self.assertTrue(all(math.isfinite(value) for value in metrics.values()))
+        self.assertEqual(metrics["regularization_loss"], 0)
+        self.assertAlmostEqual(metrics["feature_norm"], outputs[0].detach().norm(dim=-1).mean().item(), places=6)
+        self.assertAlmostEqual(metrics["feature_std"], outputs[0].detach().std(dim=0, unbiased=False).mean().item(),
+                               places=6)
+        self.assertAlmostEqual(metrics["loss"], metrics["positive_distance"]
+                               + metrics["dv_log_partition"], places=6)
 
 
 if __name__ == "__main__":

@@ -86,11 +86,12 @@ def parse_args(argv=None):
     parser.add_argument("--mode", choices=("ema", "joint"), default="ema")
     parser.add_argument("--regularizer", choices=("none", "sigreg", "visreg"))
     parser.add_argument("--regularizer-weight", type=float, default=0.02)
+    parser.add_argument("--prediction-loss", choices=("smooth_l1", "mse", "dv"), default="smooth_l1")
     args = parse_config_args(parser, argv)
     if (args.fused_adamw or args.cudnn_benchmark) and torch.device(args.device).type != "cuda":
         parser.error("fused-adamw and cudnn-benchmark require a CUDA device")
     if args.regularizer is None:
-        args.regularizer = "sigreg" if args.mode == "joint" else "none"
+        args.regularizer = "sigreg" if args.mode == "joint" and args.prediction_loss != "dv" else "none"
     if (args.data is not None) == args.smoke_test:
         parser.error("choose exactly one of --data or --smoke-test (in JSON or on the command line)")
     if args.epochs <= 0 or args.batch_size <= 0 or args.num_workers < 0:
@@ -113,6 +114,8 @@ def parse_args(argv=None):
         parser.error("representation-samples must be at least 2")
     if not math.isfinite(args.regularizer_weight) or args.regularizer_weight < 0:
         parser.error("regularizer-weight must be finite and nonnegative")
+    if args.prediction_loss == "dv" and args.batch_size < 2:
+        parser.error("DV requires batch-size >= 2 in each microbatch")
     if args.mode == "ema" and args.regularizer != "none":
         parser.error("regularization requires joint mode")
     if args.mode == "joint" and args.regularizer != "none" and args.batch_size < 2:
@@ -254,7 +257,8 @@ def main():
         ),
         optimizer=dict(name="AdamW", defaults=optimizer.defaults,
                        no_decay="parameter name contains 'bias' or parameter.ndim == 1"),
-        objective=dict(loss="smooth_l1", beta=1.0, reduction="mean per block, then mean across blocks",
+        objective=dict(loss=args.prediction_loss, beta=1.0 if args.prediction_loss == "smooth_l1" else None,
+                       reduction="mean per block, then mean across blocks",
                        target_normalization="layer_norm over features", target_norm_eps=1e-5,
                        target_update="EMA after optimizer.step" if args.mode == "ema" else "joint shared encoder",
                        gradient_clipping=None),
@@ -277,6 +281,14 @@ def main():
             regularizer_input="full-image encoder patch embeddings before target normalization",
             regularizer_reduction="mean over patch positions after regularizing across batch",
         )
+    if args.prediction_loss == "dv":
+        config["objective"].update(
+            critic="negative mean squared error",
+            reduction="mean positive distances + logmeanexp negative scores; mean over blocks",
+            negative_pairs="one uniformly sampled different image per context in the microbatch",
+            negative_positions="target patch indices of the prediction's image, applied to the sampled image",
+            distance_precision="float32 for fp16/bf16 inputs",
+        )
     for key in ("data", "output", "resume", "config"):
         value = getattr(args, key)
         if value is not None:
@@ -294,11 +306,12 @@ def main():
             "images", "selected_classes", "batch_size", "accumulation_steps", "epochs", "seed",
             "precision", "lr", "start_lr", "final_lr", "warmup_epochs", "weight_decay",
             "final_weight_decay", "ema_start", "ema_end", "mode", "regularizer",
-            "regularizer_weight", "total_steps", "representation_data", "representation_samples",
+            "regularizer_weight", "prediction_loss", "total_steps",
+            "representation_data", "representation_samples",
             "preprocessing", "optimizer", "objective", "schedules", "architecture", "smoke_data",
         )
         defaults = dict(mode="ema", regularizer="none", regularizer_weight=0.02,
-                        representation_data=None, representation_samples=1024)
+                        prediction_loss="smooth_l1", representation_data=None, representation_samples=1024)
         saved_config = resume_config(checkpoint["config"])
         requested_config = resume_config(config)
         differences = [key for key in compatible
@@ -425,6 +438,9 @@ def main():
         "images", "step_seconds", "images_per_second", "steady_images_per_second", "eta_seconds",
         "cuda_peak_memory_mb", "elapsed_seconds", "warmup",
     ]
+    dv_fields = ("positive_distance", "negative_distance", "dv_log_partition",
+                 "prediction_norm", "target_norm", "feature_norm", "feature_std") if args.prediction_loss == "dv" else ()
+    fieldnames.extend(dv_fields)
     log_path = args.output / "metrics.csv"
     previous_rows = []
     if args.resume and log_path.exists():
@@ -474,6 +490,7 @@ def main():
                 loss_sum = 0.0
                 prediction_sum = 0.0
                 regularization_sum = 0.0
+                dv_sums = dict.fromkeys(dv_fields, 0.0)
                 context_sum = 0.0
                 target_sum = 0.0
                 for microstep in range(group_size):
@@ -488,10 +505,13 @@ def main():
                         zero_grad=microstep == 0, update=microstep == group_size - 1,
                         mode=args.mode, regularizer=args.regularizer,
                         regularizer_weight=args.regularizer_weight,
+                        prediction_loss_type=args.prediction_loss,
                     )
                     loss_sum += metrics["loss"]
                     prediction_sum += metrics.get("prediction_loss", metrics["loss"])
                     regularization_sum += metrics.get("regularization_loss", 0.0)
+                    for key in dv_fields:
+                        dv_sums[key] += metrics[key]
                     context_sum += context_indices.shape[1]
                     target_sum += target_indices[0].shape[1]
                 if device.type == "cuda":
@@ -524,6 +544,7 @@ def main():
                     cuda_peak_memory_mb=torch.cuda.max_memory_allocated(device) / 2**20 if device.type == "cuda" else 0,
                     elapsed_seconds=time.perf_counter() - session_start, warmup=warmup,
                 )
+                row.update({key: value / group_size for key, value in dv_sums.items()})
                 if group_size == 1:
                     row["context_tokens"] = int(row["context_tokens"])
                     row["target_tokens"] = int(row["target_tokens"])

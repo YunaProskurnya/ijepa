@@ -2,7 +2,7 @@ import math
 
 import torch
 
-from .losses import prediction_loss
+from .losses import dv_prediction_loss, prediction_loss
 from .models.target_encoder import prepare_targets, update_target_encoder
 from .regularizers.apply_regularization import apply_regularization
 
@@ -10,7 +10,8 @@ from .regularizers.apply_regularization import apply_regularization
 def train_step(encoder, predictor, target_encoder, optimizer,
                images, context_indices, target_indices, momentum, *,
                precision="fp32", accumulation_steps=1, update=True, zero_grad=True,
-               mode="ema", regularizer="none", regularizer_weight=0.02):
+               mode="ema", regularizer="none", regularizer_weight=0.02,
+               prediction_loss_type="smooth_l1"):
     """Backpropagate one microbatch; update optimizer and EMA on the last one.
 
     For K equally sized microbatches, pass accumulation_steps=K throughout,
@@ -35,13 +36,20 @@ def train_step(encoder, predictor, target_encoder, optimizer,
         optimizer.zero_grad(set_to_none=True)
 
     with torch.autocast(images.device.type, dtype=torch.bfloat16, enabled=precision == "bf16"):
-        targets, features = prepare_targets(
+        targets, features, normalized = prepare_targets(
             encoder if mode == "joint" else target_encoder, images, target_indices,
             joint=mode == "joint", return_features=True,
         )
         context = encoder(images, context_indices)
         predictions = predictor(context, context_indices, target_indices)
-        prediction = prediction_loss(predictions, targets)
+        diagnostics = {}
+        if prediction_loss_type == "dv":
+            prediction, diagnostics = dv_prediction_loss(predictions, normalized, target_indices)
+            raw = features.detach()
+            diagnostics.update(feature_norm=raw.norm(dim=-1).mean(),
+                               feature_std=raw.std(dim=0, unbiased=False).mean())
+        else:
+            prediction = prediction_loss(predictions, targets, loss_type=prediction_loss_type)
         regularization = apply_regularization(features, regularizer)
         loss = prediction + regularizer_weight * regularization
     if not torch.isfinite(loss).item():
@@ -84,4 +92,5 @@ def train_step(encoder, predictor, target_encoder, optimizer,
             prediction_loss=prediction.item(),
             regularization_loss=regularization.detach().item() if regularizer != "none" else 0.0,
         )
+    metrics.update({key: value.item() for key, value in diagnostics.items()})
     return metrics

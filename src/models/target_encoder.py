@@ -32,7 +32,7 @@ def prepare_targets(target_encoder, images, target_indices, *, joint=False, retu
         normalized = F.layer_norm(features, (features.shape[-1],), eps=1e-5)
         targets = [select_tokens(normalized, indices) for indices in blocks]
     targets = targets if multiple else targets[0]
-    return (targets, features) if return_features else targets
+    return (targets, features, normalized) if return_features else targets
 
 
 @torch.no_grad()

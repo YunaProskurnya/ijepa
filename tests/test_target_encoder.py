@@ -91,11 +91,35 @@ class TestTargetEncoder(unittest.TestCase):
             variance = ((chosen - mean) ** 2).mean(dim=-1, keepdim=True)
             expected = (chosen - mean) / torch.sqrt(variance + 1e-5)
 
-        targets = prepare_targets(self.target, images, indices)
+        targets, features, normalized = prepare_targets(self.target, images, indices, return_features=True)
+        torch.testing.assert_close(features, full, rtol=0, atol=0)
+        torch.testing.assert_close(targets, normalized.gather(1, indices[..., None].expand_as(targets)))
+        self.assertEqual(normalized.shape, full.shape)
+        self.assertFalse(normalized.requires_grad)
         torch.testing.assert_close(targets, expected)
         self.assertEqual(tuple(targets.shape), (2, 2, 12))
         self.assertFalse(targets.requires_grad)
         self.assertIsNone(targets.grad_fn)
+
+    def test_full_targets_preserve_precision_and_joint_gradients(self):
+        indices = torch.tensor([[3, 1], [0, 2]])
+        for precision in ("fp32", "bf16"):
+            with self.subTest(precision=precision):
+                images = torch.randn(2, 3, 8, 8, requires_grad=True)
+                with torch.autocast("cpu", dtype=torch.bfloat16, enabled=precision == "bf16"):
+                    targets, raw, normalized = prepare_targets(
+                        self.encoder, images, indices, joint=True, return_features=True,
+                    )
+                self.assertEqual(raw.dtype, torch.float32)
+                self.assertEqual(normalized.dtype, torch.float32)
+                values = raw.detach()
+                expected = (values - values.mean(dim=-1, keepdim=True)) / torch.sqrt(
+                    values.var(dim=-1, unbiased=False, keepdim=True) + 1e-5,
+                )
+                torch.testing.assert_close(normalized, expected)
+                (targets * torch.randn_like(targets)).sum().backward()
+                self.assertTrue(torch.isfinite(images.grad).all())
+                self.assertGreater(images.grad.abs().sum().item(), 0)
 
 
 if __name__ == "__main__":
